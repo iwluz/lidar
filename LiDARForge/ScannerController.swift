@@ -5,13 +5,14 @@ import SwiftUI
 import simd
 
 enum ViewMode: CaseIterable {
-    case orbit, free, firstPerson
+    // Follow the live ARKit camera by default; orbit/free remain available for inspection.
+    case firstPerson, orbit, free
 
     var title: String {
         switch self {
         case .orbit: return "Орбита"
         case .free: return "Свободный"
-        case .firstPerson: return "От первого лица"
+        case .firstPerson: return "По iPhone"
         }
     }
 
@@ -48,7 +49,7 @@ private final class FrameCallbackGate: @unchecked Sendable {
 
         frameCount += 1
 
-        let shouldUpdateCamera = lastCameraUpdate == 0 || now - lastCameraUpdate >= 0.1
+        let shouldUpdateCamera = lastCameraUpdate == 0 || now - lastCameraUpdate >= 0.05
         if shouldUpdateCamera {
             lastCameraUpdate = now
         }
@@ -78,7 +79,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     @Published var anchorCount = 0
     @Published var faceCount = 0
     @Published var elapsedText = "00:00"
-    @Published var viewMode: ViewMode = .orbit
+    @Published var viewMode: ViewMode = .firstPerson
     @Published var showAlert = false
     @Published var alertMessage = ""
     @Published var exportedOBJ: ExportedOBJ?
@@ -87,6 +88,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     private let session = ARSession()
     nonisolated private let frameCallbackGate = FrameCallbackGate()
     private weak var sceneView: SCNView?
+    private weak var cameraNode: SCNNode?
     private var meshNodes: [UUID: SCNNode] = [:]
     private var anchors: [UUID: ARMeshAnchor] = [:]
     private var startDate: Date?
@@ -108,13 +110,18 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
 
     func attach(sceneView: SCNView) {
         self.sceneView = sceneView
-        if !scene.rootNode.childNodes.contains(where: { $0.camera != nil }) {
-            let cameraNode = SCNNode()
-            cameraNode.camera = SCNCamera()
-            cameraNode.camera?.zFar = 100
-            cameraNode.position = SCNVector3(0, 0, 1.8)
-            scene.rootNode.addChildNode(cameraNode)
+        if let existingCamera = scene.rootNode.childNodes.first(where: { $0.camera != nil }) {
+            cameraNode = existingCamera
+        } else {
+            let newCamera = SCNNode()
+            newCamera.camera = SCNCamera()
+            newCamera.camera?.zNear = 0.01
+            newCamera.camera?.zFar = 100
+            newCamera.simdTransform = latestCameraTransform
+            scene.rootNode.addChildNode(newCamera)
+            cameraNode = newCamera
         }
+        sceneView.pointOfView = cameraNode
         sceneView.allowsCameraControl = viewMode != .firstPerson
         sceneView.cameraControlConfiguration.allowsTranslation = viewMode == .free
         session.delegate = self
@@ -148,6 +155,10 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
             elapsedBeforePause = 0
             hasStarted = true
         }
+        // During scanning, keep the viewport aligned with the live iPhone pose.
+        viewMode = .firstPerson
+        sceneView?.allowsCameraControl = false
+        applyFirstPersonCamera()
         startDate = Date()
         session.delegate = self
         session.run(makeConfiguration(), options: [])
@@ -221,8 +232,9 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func applyFirstPersonCamera() {
-        guard let cameraNode = scene.rootNode.childNodes.first(where: { $0.camera != nil }) else { return }
+        guard let cameraNode else { return }
         cameraNode.simdTransform = latestCameraTransform
+        sceneView?.pointOfView = cameraNode
     }
 
     func saveOBJ() {
