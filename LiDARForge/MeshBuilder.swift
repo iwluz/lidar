@@ -40,7 +40,7 @@ enum MeshBuilder {
         let faceBase = faces.buffer.contents()
         let vertexCount = UInt32(vertices.count)
         var uniqueEdges = Set<UInt64>()
-        uniqueEdges.reserveCapacity(faces.count * 2)
+        uniqueEdges.reserveCapacity(faces.count * 3)
 
         func readIndex(_ offset: Int) -> UInt32 {
             let pointer = faceBase.advanced(by: offset * faces.bytesPerIndex)
@@ -79,19 +79,29 @@ enum MeshBuilder {
             primitiveType: .line
         )
 
-        // Render every measured vertex as a small camera-facing point.
+        // Two point layers create a restrained neon-like halo without
+        // allocating a separate SceneKit node for every vertex.
         let pointIndices = (0..<vertices.count).map { UInt32($0) }
-        let pointElement = SCNGeometryElement(
+
+        let haloElement = SCNGeometryElement(
             indices: pointIndices,
             primitiveType: .point
         )
-        pointElement.pointSize = 0.008
-        pointElement.minimumPointScreenSpaceRadius = 1.4
-        pointElement.maximumPointScreenSpaceRadius = 3.2
+        haloElement.pointSize = 0.008
+        haloElement.minimumPointScreenSpaceRadius = 2.4
+        haloElement.maximumPointScreenSpaceRadius = 5.5
+
+        let coreElement = SCNGeometryElement(
+            indices: pointIndices,
+            primitiveType: .point
+        )
+        coreElement.pointSize = 0.004
+        coreElement.minimumPointScreenSpaceRadius = 1.1
+        coreElement.maximumPointScreenSpaceRadius = 2.4
 
         let geometry = SCNGeometry(
             sources: [vertexSource],
-            elements: [lineElement, pointElement]
+            elements: [lineElement, haloElement, coreElement]
         )
 
         let lineMaterial = SCNMaterial()
@@ -100,13 +110,20 @@ enum MeshBuilder {
         lineMaterial.lightingModel = .constant
         lineMaterial.isDoubleSided = true
 
-        let pointMaterial = SCNMaterial()
-        pointMaterial.diffuse.contents = UIColor.white
-        pointMaterial.emission.contents = UIColor.white
-        pointMaterial.lightingModel = .constant
-        pointMaterial.isDoubleSided = true
+        let haloMaterial = SCNMaterial()
+        haloMaterial.diffuse.contents = UIColor.white.withAlphaComponent(0.12)
+        haloMaterial.emission.contents = UIColor.white.withAlphaComponent(0.12)
+        haloMaterial.lightingModel = .constant
+        haloMaterial.isDoubleSided = true
+        haloMaterial.blendMode = .add
 
-        geometry.materials = [lineMaterial, pointMaterial]
+        let coreMaterial = SCNMaterial()
+        coreMaterial.diffuse.contents = UIColor.white
+        coreMaterial.emission.contents = UIColor.white
+        coreMaterial.lightingModel = .constant
+        coreMaterial.isDoubleSided = true
+
+        geometry.materials = [lineMaterial, haloMaterial, coreMaterial]
         return geometry
     }
 
