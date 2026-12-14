@@ -31,6 +31,21 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
+      - name: Validate app bundle
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/LiDARForge.app"
+          test -d "$APP_PATH"
+          plutil -lint "$APP_PATH/Info.plist"
+
+          for KEY in CFBundleExecutable CFBundleIdentifier CFBundlePackageType CFBundleVersion; do
+            /usr/libexec/PlistBuddy -c "Print :$KEY" "$APP_PATH/Info.plist" >/dev/null
+          done
+
+          EXECUTABLE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP_PATH/Info.plist")
+          test -n "$EXECUTABLE"
+          test -f "$APP_PATH/$EXECUTABLE"
+          echo "Validated executable: $EXECUTABLE"
+
       - name: Package unsigned IPA
         run: |
           mkdir -p package/Payload
