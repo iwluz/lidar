@@ -5,7 +5,6 @@ import SwiftUI
 import simd
 import UIKit
 import Darwin
-import Mach
 
 enum ViewMode: CaseIterable {
     // Follow the live ARKit camera by default; orbit/free remain available for inspection.
