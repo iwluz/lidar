@@ -4,6 +4,8 @@ import SceneKit
 import SwiftUI
 import simd
 import UIKit
+import Darwin
+import Mach
 
 enum ViewMode: CaseIterable {
     // Follow the live ARKit camera by default; orbit/free remain available for inspection.
@@ -77,6 +79,9 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     @Published var isScanning = false
     @Published var status = "ГОТОВ"
     @Published var fps = "—"
+    @Published var memoryUsage = "—"
+    @Published var cpuUsage = "—"
+    @Published var scanRate = "—"
     @Published var anchorCount = 0
     @Published var faceCount = 0
     @Published var elapsedText = "00:00"
@@ -97,6 +102,9 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     private var elapsedBeforePause: TimeInterval = 0
     private var latestCameraTransform = matrix_identity_float4x4
     private var hasStarted = false
+    private var previousCPUTime: Double?
+    private var previousMetricTime: TimeInterval?
+    private var previousFaceCount = 0
 
     func checkSupport() {
         guard ARWorldTrackingConfiguration.isSupported else {
@@ -324,6 +332,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
             guard let self else { return }
             if let measuredFPS = update.fps {
                 self.fps = String(measuredFPS)
+                self.updateResourceMetrics()
             }
             if update.shouldUpdateCamera {
                 let orientation = self.sceneView?.window?.windowScene?.interfaceOrientation ?? .portrait
@@ -333,6 +342,40 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
                     self.applyFirstPersonCamera()
                 }
             }
+        }
+    }
+
+    private func updateResourceMetrics() {
+        let now = ProcessInfo.processInfo.systemUptime
+
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<mach_task_basic_info>.size / MemoryLayout<integer_t>.size
+        )
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        if result == KERN_SUCCESS {
+            let megabytes = Double(info.resident_size) / 1_048_576
+            memoryUsage = String(format: "%.0f MB", megabytes)
+        }
+
+        var usage = rusage()
+        if getrusage(RUSAGE_SELF, &usage) == 0 {
+            let cpuSeconds = Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000
+                + Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000
+            if let previousCPUTime, let previousMetricTime {
+                let elapsed = max(0.001, now - previousMetricTime)
+                let cpuDelta = max(0, cpuSeconds - previousCPUTime)
+                cpuUsage = String(format: "%.0f%%", min(999, cpuDelta / elapsed * 100))
+                let faceDelta = max(0, faceCount - previousFaceCount)
+                scanRate = "(Int(Double(faceDelta) / elapsed)) тр./с"
+            }
+            previousCPUTime = cpuSeconds
+            previousMetricTime = now
+            previousFaceCount = faceCount
         }
     }
 
