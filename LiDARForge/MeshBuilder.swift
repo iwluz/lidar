@@ -11,17 +11,15 @@ enum MeshBuilder {
 
         guard vertices.count > 0, faces.count > 0 else { return nil }
 
-        // Copy only the buffers needed by SceneKit. ARKit may reuse its source
-        // buffers after the delegate callback returns.
-        let vertexLength = vertices.count * vertices.stride
-        let faceLength = faces.count * faces.bytesPerIndex * faces.indexCountPerPrimitive
+        // Preserve the complete source buffers so dataOffset/stride remain valid.
+        // Copying is required because ARKit owns and may recycle these buffers.
         let vertexData = Data(
             bytes: vertices.buffer.contents(),
-            count: vertexLength
+            count: vertices.buffer.length
         )
         let indexData = Data(
             bytes: faces.buffer.contents(),
-            count: faceLength
+            count: faces.buffer.length
         )
 
         let vertexSource = SCNGeometrySource(
