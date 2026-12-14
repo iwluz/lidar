@@ -5,7 +5,7 @@ import UIKit
 import simd
 
 enum MeshBuilder {
-    static func makeGeometry(from anchor: ARMeshAnchor) -> SCNGeometry? {
+    static func makeGeometry(from anchor: ARMeshAnchor, colored: Bool = false) -> SCNGeometry? {
         let mesh = anchor.geometry
         let vertices = mesh.vertices
         let faces = mesh.faces
@@ -42,6 +42,8 @@ enum MeshBuilder {
         let vertexCount = UInt32(vertices.count)
         var uniqueEdges = Set<UInt64>()
         uniqueEdges.reserveCapacity(faces.count * 3)
+        var edgeClassifications: [UInt64: ARMeshClassification] = [:]
+        if colored { edgeClassifications.reserveCapacity(faces.count * 3) }
 
         func readIndex(_ offset: Int) -> UInt32 {
             let pointer = faceBase.advanced(by: offset * faces.bytesPerIndex)
@@ -64,6 +66,20 @@ enum MeshBuilder {
             insertEdge(a, b, into: &uniqueEdges)
             insertEdge(b, c, into: &uniqueEdges)
             insertEdge(c, a, into: &uniqueEdges)
+
+            if colored {
+                let classification: ARMeshClassification
+                if let source = mesh.classification {
+                    let address = source.buffer.contents().advanced(by: faceIndex * source.stride)
+                    let rawValue = Int(address.loadUnaligned(as: UInt8.self))
+                    classification = ARMeshClassification(rawValue: rawValue) ?? .none
+                } else {
+                    classification = .none
+                }
+                edgeClassifications[edgeKey(a, b)] = classification
+                edgeClassifications[edgeKey(b, c)] = classification
+                edgeClassifications[edgeKey(c, a)] = classification
+            }
         }
 
         guard !uniqueEdges.isEmpty else { return nil }
@@ -107,10 +123,40 @@ enum MeshBuilder {
             lineIndices.append(UInt32(edge.element & 0xFFFF_FFFF))
         }
 
-        let lineElement = SCNGeometryElement(
-            indices: lineIndices,
-            primitiveType: .line
-        )
+        let lineElements: [SCNGeometryElement]
+        let lineMaterials: [SCNMaterial]
+        if colored {
+            let classifications = Array(Set(visibleEdges.map { edgeClassifications[$0] ?? .none }))
+                .sorted { $0.rawValue < $1.rawValue }
+            var elements: [SCNGeometryElement] = []
+            var materials: [SCNMaterial] = []
+            for classification in classifications {
+                let indices = visibleEdges.enumerated().compactMap { offset, edge -> [UInt32]? in
+                    guard offset % edgeStep == 0,
+                          (edgeClassifications[edge] ?? .none) == classification else { return nil }
+                    return [UInt32(edge >> 32), UInt32(edge & 0xFFFF_FFFF)]
+                }.flatMap { $0 }
+                guard !indices.isEmpty else { continue }
+                elements.append(SCNGeometryElement(indices: indices, primitiveType: .line))
+                let material = SCNMaterial()
+                let color = colorForClassification(classification)
+                material.diffuse.contents = color.withAlphaComponent(0.82)
+                material.emission.contents = color.withAlphaComponent(0.9)
+                material.lightingModel = .constant
+                material.isDoubleSided = true
+                materials.append(material)
+            }
+            lineElements = elements
+            lineMaterials = materials
+        } else {
+            lineElements = [SCNGeometryElement(indices: lineIndices, primitiveType: .line)]
+            let material = SCNMaterial()
+            material.diffuse.contents = UIColor.white.withAlphaComponent(0.58)
+            material.emission.contents = UIColor.white.withAlphaComponent(0.72)
+            material.lightingModel = .constant
+            material.isDoubleSided = true
+            lineMaterials = [material]
+        }
 
         // Two point layers create a restrained neon-like halo without
         // allocating a separate SceneKit node for every vertex.
@@ -135,14 +181,8 @@ enum MeshBuilder {
 
         let geometry = SCNGeometry(
             sources: [vertexSource],
-            elements: [lineElement, haloElement, coreElement]
+            elements: lineElements + [haloElement, coreElement]
         )
-
-        let lineMaterial = SCNMaterial()
-        lineMaterial.diffuse.contents = UIColor.white.withAlphaComponent(0.58)
-        lineMaterial.emission.contents = UIColor.white.withAlphaComponent(0.72)
-        lineMaterial.lightingModel = .constant
-        lineMaterial.isDoubleSided = true
 
         let haloMaterial = SCNMaterial()
         haloMaterial.diffuse.contents = UIColor.white.withAlphaComponent(0.07)
@@ -157,8 +197,28 @@ enum MeshBuilder {
         coreMaterial.lightingModel = .constant
         coreMaterial.isDoubleSided = true
 
-        geometry.materials = [lineMaterial, haloMaterial, coreMaterial]
+        geometry.materials = lineMaterials + [haloMaterial, coreMaterial]
         return geometry
+    }
+
+    private static func edgeKey(_ first: UInt32, _ second: UInt32) -> UInt64 {
+        let low = min(first, second)
+        let high = max(first, second)
+        return (UInt64(low) << 32) | UInt64(high)
+    }
+
+    private static func colorForClassification(_ classification: ARMeshClassification) -> UIColor {
+        switch classification {
+        case .wall: return UIColor(red: 0.20, green: 0.72, blue: 1.00, alpha: 1)
+        case .floor: return UIColor(red: 0.25, green: 0.92, blue: 0.62, alpha: 1)
+        case .ceiling: return UIColor(red: 0.72, green: 0.52, blue: 1.00, alpha: 1)
+        case .table: return UIColor(red: 1.00, green: 0.66, blue: 0.25, alpha: 1)
+        case .seat: return UIColor(red: 1.00, green: 0.42, blue: 0.56, alpha: 1)
+        case .window: return UIColor(red: 0.35, green: 0.88, blue: 1.00, alpha: 1)
+        case .door: return UIColor(red: 1.00, green: 0.84, blue: 0.30, alpha: 1)
+        case .none: return UIColor(white: 0.78, alpha: 1)
+        @unknown default: return UIColor(white: 0.78, alpha: 1)
+        }
     }
 
     private static func insertEdge(
