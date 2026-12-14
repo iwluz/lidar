@@ -298,20 +298,21 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     nonisolated func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
-        enqueueMeshBuilds(anchors)
+        Task { @MainActor [weak self] in self?.enqueueMeshBuilds(anchors) }
     }
 
     nonisolated func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
-        enqueueMeshBuilds(anchors)
+        Task { @MainActor [weak self] in self?.enqueueMeshBuilds(anchors) }
     }
 
-    nonisolated private func enqueueMeshBuilds(_ incoming: [ARAnchor]) {
+    private func enqueueMeshBuilds(_ incoming: [ARAnchor]) {
+        let colored = isColorModeEnabled
         // ARKit callbacks can arrive faster than the UI can rebuild complex meshes.
         // A serial worker keeps updates ordered and prevents concurrent buffer work.
         for item in incoming {
             guard let meshAnchor = item as? ARMeshAnchor else { continue }
             meshBuildQueue.async { [weak self] in
-                let geometry = MeshBuilder.makeGeometry(from: meshAnchor)
+                let geometry = MeshBuilder.makeGeometry(from: meshAnchor, colored: colored)
                 Task { @MainActor [weak self] in
                     self?.applyBuiltMesh(geometry, for: meshAnchor)
                 }
@@ -403,7 +404,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
                 let cpuDelta = max(0, cpuSeconds - previousCPUTime)
                 cpuUsage = String(format: "%.0f%%", min(999, cpuDelta / elapsed * 100))
                 let faceDelta = max(0, faceCount - previousFaceCount)
-                scanRate = "(Int(Double(faceDelta) / elapsed)) тр./с"
+                scanRate = "\(Int(Double(faceDelta) / elapsed)) тр./с"
             }
             previousCPUTime = cpuSeconds
             previousMetricTime = now
