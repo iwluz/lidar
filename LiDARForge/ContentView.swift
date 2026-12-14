@@ -304,6 +304,15 @@ struct ContentView: View {
             }
 
             HStack(spacing: 9) {
+                Button {
+                    scanner.toggleTorch()
+                } label: {
+                    Label(scanner.isTorchOn ? "Фонарик выкл." : "Фонарик",
+                          systemImage: scanner.isTorchOn ? "flashlight.off.fill" : "flashlight.on.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SecondaryButtonStyle())
+
                 Button(role: .destructive) {
                     scanner.clearScan()
                 } label: {

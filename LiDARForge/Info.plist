@@ -20,6 +20,8 @@
     <string>1</string>
     <key>CFBundleDisplayName</key>
     <string>LiDARForge</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Доступ к местоположению нужен для получения показаний магнитного компаса и отображения курса.</string>
     <key>NSCameraUsageDescription</key>
     <string>Камера необходима ARKit для отслеживания положения устройства и построения 3D-сетки пространства.</string>
     <key>UIFileSharingEnabled</key>

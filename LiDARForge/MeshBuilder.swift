@@ -5,7 +5,7 @@ import UIKit
 import simd
 
 enum MeshBuilder {
-    static func makeGeometry(from anchor: ARMeshAnchor, colored: Bool = false) -> SCNGeometry? {
+    static func makeGeometry(from anchor: ARMeshAnchor, colored: Bool = false, cameraImage: CGImage? = nil, cameraTransform: simd_float4x4 = matrix_identity_float4x4, cameraIntrinsics: simd_float3x3 = matrix_identity_float3x3) -> SCNGeometry? {
         let mesh = anchor.geometry
         let vertices = mesh.vertices
         let faces = mesh.faces
@@ -183,8 +183,38 @@ enum MeshBuilder {
         depthMaterial.readsFromDepthBuffer = true
         depthMaterial.isDoubleSided = true
 
+        var sources = [vertexSource]
+        if let cameraImage {
+            let inverseCamera = simd_inverse(cameraTransform)
+            let fx = cameraIntrinsics.columns.0.x
+            let fy = cameraIntrinsics.columns.1.y
+            let cx = cameraIntrinsics.columns.2.x
+            let cy = cameraIntrinsics.columns.2.y
+            var uv: [CGPoint] = []
+            uv.reserveCapacity(vertices.count)
+            for index in 0..<vertices.count {
+                let local = vertexPosition(UInt32(index))
+                let world = anchor.transform * SIMD4<Float>(local.x, local.y, local.z, 1)
+                let point = inverseCamera * world
+                let depth = -point.z
+                if depth > 0.05 {
+                    let px = fx * point.x / depth + cx
+                    let py = cy - fy * point.y / depth
+                    uv.append(CGPoint(x: CGFloat(px / Float(cameraImage.width)), y: CGFloat(1 - py / Float(cameraImage.height))))
+                } else {
+                    uv.append(.zero)
+                }
+            }
+            sources.append(SCNGeometrySource(textureCoordinates: uv))
+            depthMaterial.colorBufferWriteMask = .all
+            depthMaterial.diffuse.contents = cameraImage
+            depthMaterial.lightingModel = .constant
+            depthMaterial.isDoubleSided = true
+            depthMaterial.diffuse.wrapS = .clamp
+            depthMaterial.diffuse.wrapT = .clamp
+        }
         let geometry = SCNGeometry(
-            sources: [vertexSource],
+            sources: sources,
             elements: [depthElement] + lineElements + [haloElement, coreElement]
         )
 

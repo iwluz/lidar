@@ -7,6 +7,8 @@ import UIKit
 import Darwin
 import AVFoundation
 import CoreVideo
+import CoreLocation
+import CoreImage
 
 enum ViewMode: CaseIterable {
     // Follow the live ARKit camera by default; orbit/free remain available for inspection.
@@ -78,7 +80,7 @@ private final class FrameCallbackGate: @unchecked Sendable {
 }
 
 @MainActor
-final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
+final class ScannerController: NSObject, ObservableObject, ARSessionDelegate, CLLocationManagerDelegate {
     @Published var isScanning = false
     @Published var status = "ГОТОВ"
     @Published var fps = "—"
@@ -93,12 +95,21 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     @Published var isTorchOn = false
     @Published var isDarknessMode = false
     @Published var depthPointCount = 0
+    @Published var compassHeading = "КОМПАС: ВЫКЛ"
+    @Published var isCompassEnabled = false
+    @Published var isPhotoTextureEnabled = true
     @Published var showAlert = false
     @Published var alertMessage = ""
     @Published var exportedOBJ: ExportedOBJ?
 
     let scene = SCNScene()
     private let session = ARSession()
+    private let locationManager = CLLocationManager()
+    private let ciContext = CIContext()
+    private var latestCameraImage: CGImage?
+    private var latestCameraImageTime: TimeInterval = 0
+    private var latestTextureCameraTransform = matrix_identity_float4x4
+    private var latestTextureIntrinsics = matrix_identity_float3x3
     nonisolated private let frameCallbackGate = FrameCallbackGate()
     // Mesh conversion is CPU-heavy; serialize it off the main thread so SceneKit/SwiftUI stay responsive.
     nonisolated private let meshBuildQueue = DispatchQueue(label: "com.lidarforge.mesh-build", qos: .userInitiated)
@@ -130,6 +141,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
             showError("Полигональное сканирование LiDAR на этом устройстве недоступно.")
             return
         }
+        locationManager.delegate = self
         status = "ГОТОВ К СКАНИРОВАНИЮ"
     }
 
@@ -156,6 +168,11 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         let configuration = ARWorldTrackingConfiguration()
         configuration.sceneReconstruction = ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification) ? .meshWithClassification : .mesh
         configuration.worldAlignment = .gravity
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth) {
+            configuration.frameSemantics.insert(.smoothedSceneDepth)
+        } else if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
+            configuration.frameSemantics.insert(.sceneDepth)
+        }
         // Plane detection is not used by this app; leaving it disabled avoids
         // doing extra ARKit work while reconstructing the mesh.
         return configuration
@@ -260,6 +277,53 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     }
 
 
+
+    func togglePhotoTexture() {
+        isPhotoTextureEnabled.toggle()
+        status = isPhotoTextureEnabled ? "ФОТОТЕКСТУРА ВКЛ" : "ФОТОТЕКСТУРА ВЫКЛ"
+    }
+
+    func toggleCompass() {
+        guard CLLocationManager.headingAvailable() else {
+            showError("Магнитный компас недоступен на этом устройстве.")
+            return
+        }
+        if isCompassEnabled {
+            locationManager.stopUpdatingHeading()
+            isCompassEnabled = false
+            compassHeading = "КОМПАС: ВЫКЛ"
+            return
+        }
+        isCompassEnabled = true
+        locationManager.headingFilter = 2
+        locationManager.headingOrientation = .portrait
+        locationManager.requestWhenInUseAuthorization()
+        locationManager.startUpdatingHeading()
+        compassHeading = "КОМПАС: ПОИСК"
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        guard isCompassEnabled else { return }
+        switch manager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse: manager.startUpdatingHeading()
+        case .denied, .restricted:
+            isCompassEnabled = false
+            compassHeading = "КОМПАС: НЕТ ДОСТУПА"
+        case .notDetermined: break
+        @unknown default: break
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        let heading = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
+        guard heading >= 0 else { return }
+        compassHeading = String(format: "КОМПАС: %.0f°", heading)
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        compassHeading = "КОМПАС: НЕТ СИГНАЛА"
+    }
+
     func toggleDarknessMode() {
         isDarknessMode.toggle()
         status = isDarknessMode ? (isScanning ? "КРОМЕШНАЯ ТЕМНОТА · LiDAR" : "РЕЖИМ ТЕМНОТЫ ГОТОВ") : (isScanning ? "СКАНИРОВАНИЕ" : "ГОТОВ К СКАНИРОВАНИЮ")
@@ -358,6 +422,9 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
 
     private func enqueueMeshBuilds(_ incoming: [ARAnchor]) {
         let colored = isColorModeEnabled
+        let photoTexture = isPhotoTextureEnabled ? latestCameraImage : nil
+        let cameraTransform = latestTextureCameraTransform
+        let cameraIntrinsics = latestTextureIntrinsics
         let generation = scanGeneration
         // Keep only the newest queued build for each anchor. High-detail geometry
         // can take time to convert, so stale results must never overwrite newer data.
@@ -367,7 +434,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
             let revision = (anchorBuildRevision[identifier] ?? 0) &+ 1
             anchorBuildRevision[identifier] = revision
             meshBuildQueue.async { [weak self] in
-                let geometry = MeshBuilder.makeGeometry(from: meshAnchor, colored: colored)
+                let geometry = MeshBuilder.makeGeometry(from: meshAnchor, colored: colored, cameraImage: photoTexture, cameraTransform: cameraTransform, cameraIntrinsics: cameraIntrinsics)
                 Task { @MainActor [weak self] in
                     self?.applyBuiltMesh(
                         geometry,
@@ -429,8 +496,18 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         guard update.shouldUpdateCamera || update.fps != nil else { return }
 
         let camera = frame.camera
+        let capturedImage = frame.capturedImage
+        let frameTimestamp = frame.timestamp
         Task { @MainActor [weak self] in
             guard let self else { return }
+            self.updateDepthCloud(from: frame)
+            if self.isPhotoTextureEnabled && frameTimestamp - self.latestCameraImageTime >= 0.45 {
+                let image = CIImage(cvPixelBuffer: capturedImage)
+                self.latestCameraImage = self.ciContext.createCGImage(image, from: image.extent)
+                self.latestCameraImageTime = frameTimestamp
+                self.latestTextureCameraTransform = camera.transform
+                self.latestTextureIntrinsics = camera.intrinsics
+            }
             if let measuredFPS = update.fps {
                 self.fps = String(measuredFPS)
                 self.updateResourceMetrics()
