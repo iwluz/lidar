@@ -1,5 +1,6 @@
 import SwiftUI
 import SceneKit
+import UIKit
 
 struct ContentView: View {
     @StateObject private var scanner = ScannerController()
@@ -27,6 +28,9 @@ struct ContentView: View {
             Button("OK", role: .cancel) { }
         } message: {
             Text(scanner.alertMessage)
+        }
+        .sheet(item: $scanner.exportedOBJ) { exported in
+            ActivityView(activityItems: [exported.url])
         }
     }
 
@@ -150,6 +154,16 @@ struct SecondaryButtonStyle: ButtonStyle {
     }
 }
 
+struct ActivityView: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
 struct MeshSceneView: UIViewRepresentable {
     @ObservedObject var scanner: ScannerController
 
@@ -158,8 +172,6 @@ struct MeshSceneView: UIViewRepresentable {
         view.scene = scanner.scene
         view.backgroundColor = .black
         view.allowsCameraControl = true
-        // Mesh materials use constant lighting; extra lighting and 4x MSAA
-        // add GPU cost without improving this wireframe-free viewport.
         view.autoenablesDefaultLighting = false
         view.antialiasingMode = .none
         view.isPlaying = false
