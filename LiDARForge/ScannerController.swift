@@ -62,11 +62,13 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
 
     func attach(sceneView: SCNView) {
         self.sceneView = sceneView
-        let cameraNode = SCNNode()
-        cameraNode.camera = SCNCamera()
-        cameraNode.camera?.zFar = 100
-        cameraNode.position = SCNVector3(0, 0, 1.8)
-        scene.rootNode.addChildNode(cameraNode)
+        if !scene.rootNode.childNodes.contains(where: { $0.camera != nil }) {
+            let cameraNode = SCNNode()
+            cameraNode.camera = SCNCamera()
+            cameraNode.camera?.zFar = 100
+            cameraNode.position = SCNVector3(0, 0, 1.8)
+            scene.rootNode.addChildNode(cameraNode)
+        }
         session.delegate = self
     }
 
@@ -87,20 +89,17 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func startScanning() {
-        guard ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) else {
-            showError("LiDAR Mesh недоступен.")
+        guard ARWorldTrackingConfiguration.isSupported,
+              ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) else {
+            showError("LiDAR Mesh недоступен на этом устройстве.")
             return
         }
+
         if !hasStarted {
-            startDate = Date()
             elapsedBeforePause = 0
             hasStarted = true
-        } else if let startDate {
-            elapsedBeforePause += Date().timeIntervalSince(startDate)
-            self.startDate = Date()
-        } else {
-            startDate = Date()
         }
+        startDate = Date()
         session.delegate = self
         session.run(makeConfiguration(), options: [])
         isScanning = true
@@ -109,20 +108,28 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
 
     private func pauseScanning() {
         session.pause()
-        if let startDate {
-            elapsedBeforePause += Date().timeIntervalSince(startDate)
-            self.startDate = nil
-        }
+        stopElapsedClock()
         isScanning = false
         status = "ПАУЗА"
         updateElapsed()
+
         if !anchors.isEmpty {
             saveOBJ(showConfirmation: false)
         }
     }
 
+    private func stopElapsedClock() {
+        if let startDate {
+            elapsedBeforePause += Date().timeIntervalSince(startDate)
+            self.startDate = nil
+        }
+    }
+
     func clearScan() {
+        let shouldResumeScanning = isScanning
         session.pause()
+        stopElapsedClock()
+
         meshNodes.values.forEach { $0.removeFromParentNode() }
         meshNodes.removeAll()
         anchors.removeAll()
@@ -131,9 +138,21 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         elapsedBeforePause = 0
         startDate = nil
         hasStarted = false
-        isScanning = false
-        status = "ОЧИЩЕНО"
-        session.run(makeConfiguration(), options: [.resetTracking, .removeExistingAnchors])
+        updateElapsed()
+
+        if shouldResumeScanning {
+            hasStarted = true
+            startDate = Date()
+            session.run(
+                makeConfiguration(),
+                options: [.resetTracking, .removeExistingAnchors]
+            )
+            isScanning = true
+            status = "СКАНИРОВАНИЕ"
+        } else {
+            isScanning = false
+            status = "ОЧИЩЕНО"
+        }
     }
 
     func cycleViewMode() {
@@ -157,9 +176,12 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
 
     private func saveOBJ(showConfirmation: Bool) {
         guard !anchors.isEmpty else {
-            if showConfirmation { showError("Пока нечего сохранять. Сначала выполните сканирование.") }
+            if showConfirmation {
+                showError("Пока нечего сохранять. Сначала выполните сканирование.")
+            }
             return
         }
+
         do {
             let url = try OBJExporter.export(anchors: Array(anchors.values))
             if showConfirmation {
@@ -167,7 +189,9 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
                 showAlert = true
             }
         } catch {
-            if showConfirmation { showError("Не удалось сохранить OBJ: \(error.localizedDescription)") }
+            if showConfirmation {
+                showError("Не удалось сохранить OBJ: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -226,6 +250,32 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
             if self.viewMode == .firstPerson {
                 self.applyFirstPersonCamera()
             }
+        }
+    }
+
+    nonisolated func session(_ session: ARSession, didFailWithError error: Error) {
+        let message = error.localizedDescription
+        Task { @MainActor in
+            self.stopElapsedClock()
+            self.isScanning = false
+            self.status = "ОШИБКА СЕССИИ"
+            self.updateElapsed()
+            self.showError("ARKit не удалось запустить сканирование: \(message)")
+        }
+    }
+
+    nonisolated func sessionWasInterrupted(_ session: ARSession) {
+        Task { @MainActor in
+            self.stopElapsedClock()
+            self.isScanning = false
+            self.status = "СЕССИЯ ПРЕРВАНА"
+            self.updateElapsed()
+        }
+    }
+
+    nonisolated func sessionInterruptionEnded(_ session: ARSession) {
+        Task { @MainActor in
+            self.status = "НАЖМИТЕ «СКАНИРОВАТЬ» ДЛЯ ПРОДОЛЖЕНИЯ"
         }
     }
 
