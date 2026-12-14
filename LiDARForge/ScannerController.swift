@@ -6,6 +6,7 @@ import simd
 import UIKit
 import Darwin
 import AVFoundation
+import CoreVideo
 
 enum ViewMode: CaseIterable {
     // Follow the live ARKit camera by default; orbit/free remain available for inspection.
@@ -35,6 +36,8 @@ struct ExportedOBJ: Identifiable {
 
 // ARKit can deliver camera frames at 30–60 Hz. Keep counting every frame,
 // but schedule UI work only when it can produce a visible update.
+private struct DepthVoxelKey: Hashable { let x: Int; let y: Int; let z: Int }
+
 private struct FrameCallbackUpdate: Sendable {
     let shouldUpdateCamera: Bool
     let fps: Int?
@@ -88,6 +91,8 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     @Published var viewMode: ViewMode = .firstPerson
     @Published var isColorModeEnabled = false
     @Published var isTorchOn = false
+    @Published var isDarknessMode = false
+    @Published var depthPointCount = 0
     @Published var showAlert = false
     @Published var alertMessage = ""
     @Published var exportedOBJ: ExportedOBJ?
@@ -110,6 +115,11 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     private var previousFaceCount = 0
     private var scanGeneration: UInt64 = 0
     private var anchorBuildRevision: [UUID: UInt64] = [:]
+    private var depthVoxels: [DepthVoxelKey: SIMD3<Float>] = [:]
+    private var depthPointNode: SCNNode?
+    private var lastDepthUpdate: TimeInterval = 0
+    private let depthVoxelSize: Float = 0.008
+    private let maximumDepthVoxels = 100_000
 
     func checkSupport() {
         guard ARWorldTrackingConfiguration.isSupported else {
@@ -208,6 +218,10 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
 
         scanGeneration &+= 1
         anchorBuildRevision.removeAll()
+        depthVoxels.removeAll()
+        depthPointNode?.removeFromParentNode()
+        depthPointNode = nil
+        depthPointCount = 0
         meshNodes.values.forEach { $0.removeFromParentNode() }
         meshNodes.removeAll()
         anchors.removeAll()
@@ -245,6 +259,11 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
+
+    func toggleDarknessMode() {
+        isDarknessMode.toggle()
+        status = isDarknessMode ? (isScanning ? "КРОМЕШНАЯ ТЕМНОТА · LiDAR" : "РЕЖИМ ТЕМНОТЫ ГОТОВ") : (isScanning ? "СКАНИРОВАНИЕ" : "ГОТОВ К СКАНИРОВАНИЮ")
+    }
 
     func toggleTorch() {
         guard let device = AVCaptureDevice.default(
@@ -425,6 +444,109 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
                 }
             }
         }
+    }
+
+
+    // Fuse per-frame LiDAR depth into a world-space voxel cloud. ARKit's camera
+    // transform already incorporates visual-inertial tracking (gyro + accelerometer).
+    // We deliberately do not integrate raw IMU readings a second time.
+    private func updateDepthCloud(from frame: ARFrame) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastDepthUpdate >= 0.18 else { return }
+        lastDepthUpdate = now
+
+        guard let depth = frame.smoothedSceneDepth ?? frame.sceneDepth else { return }
+        let depthMap = depth.depthMap
+        CVPixelBufferLockBaseAddress(depthMap, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(depthMap, .readOnly) }
+
+        let width = CVPixelBufferGetWidth(depthMap)
+        let height = CVPixelBufferGetHeight(depthMap)
+        guard width > 0, height > 0,
+              let base = CVPixelBufferGetBaseAddress(depthMap) else { return }
+        let rowBytes = CVPixelBufferGetBytesPerRow(depthMap)
+        let intrinsics = frame.camera.intrinsics
+        let imageResolution = frame.camera.imageResolution
+        let sx = Float(width) / Float(imageResolution.width)
+        let sy = Float(height) / Float(imageResolution.height)
+        let fx = intrinsics.columns.0.x * sx
+        let fy = intrinsics.columns.1.y * sy
+        let cx = intrinsics.columns.2.x * sx
+        let cy = intrinsics.columns.2.y * sy
+        guard fx > 0, fy > 0 else { return }
+
+        let confidenceBase: UnsafeMutableRawPointer? = depth.confidenceMap.flatMap {
+            CVPixelBufferLockBaseAddress($0, .readOnly)
+            return CVPixelBufferGetBaseAddress($0)
+        }
+        defer {
+            if let confidence = depth.confidenceMap, confidenceBase != nil {
+                CVPixelBufferUnlockBaseAddress(confidence, .readOnly)
+            }
+        }
+        let confidenceWidth = depth.confidenceMap.map { CVPixelBufferGetWidth($0) } ?? width
+        let confidenceHeight = depth.confidenceMap.map { CVPixelBufferGetHeight($0) } ?? height
+        let confidenceRowBytes = depth.confidenceMap.map { CVPixelBufferGetBytesPerRow($0) } ?? 0
+
+        let cameraTransform = frame.camera.transform
+        let sampleStep = max(3, max(width, height) / 72)
+        var inserted = 0
+        for y in Swift.stride(from: 0, to: height, by: sampleStep) {
+            for x in Swift.stride(from: 0, to: width, by: sampleStep) {
+                if let confidenceBase {
+                    let cxp = min(confidenceWidth - 1, x * confidenceWidth / width)
+                    let cyp = min(confidenceHeight - 1, y * confidenceHeight / height)
+                    let confidence = confidenceBase.advanced(by: cyp * confidenceRowBytes + cxp).load(as: UInt8.self)
+                    if confidence < 2 { continue }
+                }
+                let z = base.advanced(by: y * rowBytes + x * MemoryLayout<Float>.size).load(as: Float.self)
+                guard z.isFinite, z >= 0.15, z <= 5.0 else { continue }
+                let local = SIMD4<Float>((Float(x) - cx) * z / fx,
+                                         -(Float(y) - cy) * z / fy,
+                                         -z, 1)
+                let world4 = cameraTransform * local
+                let world = SIMD3<Float>(world4.x, world4.y, world4.z)
+                let key = DepthVoxelKey(
+                    x: Int(floor(world.x / depthVoxelSize)),
+                    y: Int(floor(world.y / depthVoxelSize)),
+                    z: Int(floor(world.z / depthVoxelSize))
+                )
+                if depthVoxels[key] == nil {
+                    if depthVoxels.count >= maximumDepthVoxels { continue }
+                    depthVoxels[key] = world
+                    inserted += 1
+                }
+            }
+        }
+        guard inserted > 0 else { return }
+        depthPointCount = depthVoxels.count
+        rebuildDepthPointNode()
+    }
+
+    private func rebuildDepthPointNode() {
+        let points = Array(depthVoxels.values)
+        guard !points.isEmpty else { return }
+        var vertices = points.map { SCNVector3($0.x, $0.y, $0.z) }
+        let source = SCNGeometrySource(vertices: vertices)
+        let indices = Array(UInt32(0)..<UInt32(vertices.count))
+        let indexData = indices.withUnsafeBufferPointer { buffer in
+            Data(bytes: buffer.baseAddress!, count: buffer.count * MemoryLayout<UInt32>.size)
+        }
+        let element = SCNGeometryElement(data: indexData,
+                                         primitiveType: .point,
+                                         primitiveCount: indices.count,
+                                         bytesPerIndex: MemoryLayout<UInt32>.size)
+        let geometry = SCNGeometry(sources: [source], elements: [element])
+        let material = SCNMaterial()
+        material.diffuse.contents = UIColor(red: 0.1, green: 0.9, blue: 1.0, alpha: 1)
+        material.emission.contents = UIColor(red: 0.05, green: 0.45, blue: 0.65, alpha: 1)
+        material.lightingModel = .constant
+        material.isDoubleSided = true
+        geometry.materials = [material]
+        let node = SCNNode(geometry: geometry)
+        depthPointNode?.removeFromParentNode()
+        scene.rootNode.addChildNode(node)
+        depthPointNode = node
     }
 
     private func updateResourceMetrics() {

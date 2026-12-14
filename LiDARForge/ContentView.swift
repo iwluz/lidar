@@ -284,10 +284,11 @@ struct ContentView: View {
             }
 
             HStack(spacing: 9) {
-                Button(role: .destructive) {
-                    scanner.clearScan()
+                Button {
+                    scanner.toggleDarknessMode()
                 } label: {
-                    Label("Очистить", systemImage: "trash")
+                    Label(scanner.isDarknessMode ? "Тьма ВКЛ" : "Кромешная тьма",
+                          systemImage: "moon.stars.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SecondaryButtonStyle())
@@ -297,6 +298,16 @@ struct ContentView: View {
                 } label: {
                     Label(scanner.isTorchOn ? "Фонарик выкл." : "Фонарик",
                           systemImage: scanner.isTorchOn ? "flashlight.off.fill" : "flashlight.on.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            }
+
+            HStack(spacing: 9) {
+                Button(role: .destructive) {
+                    scanner.clearScan()
+                } label: {
+                    Label("Очистить", systemImage: "trash")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SecondaryButtonStyle())
