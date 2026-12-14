@@ -1,0 +1,33 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+  A10000000000000000000001 /* LiDARForge */ = {isa = PBXNativeTarget; buildConfigurationList = A10000000000000000000011; buildPhases = (A10000000000000000000021, A10000000000000000000022,); buildRules = (); dependencies = (); name = LiDARForge; productName = LiDARForge; productReference = A10000000000000000000031; productType = "com.apple.product-type.application"; };
+  A10000000000000000000002 /* Project */ = {isa = PBXProject; attributes = {BuildIndependentTargetsIn parallel = 1; LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; TargetAttributes = {A10000000000000000000001 = {CreatedOnToolsVersion = 16.0;};};}; buildConfigurationList = A10000000000000000000012; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base,); mainGroup = A10000000000000000000041; productRefGroup = A10000000000000000000042; projectDirPath = ""; projectRoot = ""; targets = (A10000000000000000000001,); };
+  A10000000000000000000031 /* LiDARForge.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LiDARForge.app; sourceTree = BUILT_PRODUCTS_DIR; };
+  A10000000000000000000041 = {isa = PBXGroup; children = (A10000000000000000000043, A10000000000000000000042,); sourceTree = "<group>"; };
+  A10000000000000000000042 = {isa = PBXGroup; children = (A10000000000000000000031,); name = Products; sourceTree = "<group>"; };
+  A10000000000000000000043 = {isa = PBXGroup; children = (A10000000000000000000051, A10000000000000000000052, A10000000000000000000053, A10000000000000000000054, A10000000000000000000055,); path = LiDARForge; sourceTree = "<group>"; };
+  A10000000000000000000051 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+  A10000000000000000000052 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+  A10000000000000000000053 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannerController.swift; sourceTree = "<group>"; };
+  A10000000000000000000054 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeshBuilder.swift; sourceTree = "<group>"; };
+  A10000000000000000000055 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OBJExporter.swift; sourceTree = "<group>"; };
+  A10000000000000000000061 = {isa = PBXBuildFile; fileRef = A10000000000000000000051; };
+  A10000000000000000000062 = {isa = PBXBuildFile; fileRef = A10000000000000000000052; };
+  A10000000000000000000063 = {isa = PBXBuildFile; fileRef = A10000000000000000000053; };
+  A10000000000000000000064 = {isa = PBXBuildFile; fileRef = A10000000000000000000054; };
+  A10000000000000000000065 = {isa = PBXBuildFile; fileRef = A10000000000000000000055; };
+  A10000000000000000000021 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000061, A10000000000000000000062, A10000000000000000000063, A10000000000000000000064, A10000000000000000000065,); runOnlyForDeploymentPostprocessing = 0; };
+  A10000000000000000000022 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+  A10000000000000000000011 = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000071, A10000000000000000000072,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  A10000000000000000000012 = {isa = XCConfigurationList; buildConfigurations = (A10000000000000000000073, A10000000000000000000074,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  A10000000000000000000071 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGNING_ALLOWED = NO; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = LiDARForge/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; PRODUCT_BUNDLE_IDENTIFIER = com.lidarforge.app; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1";}; name = Debug; };
+  A10000000000000000000072 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGNING_ALLOWED = NO; CURRENT_PROJECT_VERSION = 1; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = LiDARForge/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; PRODUCT_BUNDLE_IDENTIFIER = com.lidarforge.app; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1";}; name = Release; };
+  A10000000000000000000073 /* Debug project */ = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0;}; name = Debug; };
+  A10000000000000000000074 /* Release project */ = {isa = XCBuildConfiguration; buildSettings = {CLANG_ENABLE_MODULES = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.0; SDKROOT = iphoneos; SWIFT_VERSION = 5.0;}; name = Release; };
+ };
+ rootObject = A10000000000000000000002;
+}
