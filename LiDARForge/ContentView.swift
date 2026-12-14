@@ -158,9 +158,11 @@ struct MeshSceneView: UIViewRepresentable {
         view.scene = scanner.scene
         view.backgroundColor = .black
         view.allowsCameraControl = true
-        view.autoenablesDefaultLighting = true
-        view.antialiasingMode = .multisampling4X
-        view.isPlaying = true
+        // Mesh materials use constant lighting; extra lighting and 4x MSAA
+        // add GPU cost without improving this wireframe-free viewport.
+        view.autoenablesDefaultLighting = false
+        view.antialiasingMode = .none
+        view.isPlaying = false
         scanner.attach(sceneView: view)
         return view
     }

@@ -208,7 +208,10 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     private func updateElapsed() {
         let current = elapsedBeforePause + (startDate.map { Date().timeIntervalSince($0) } ?? 0)
         let seconds = max(0, Int(current))
-        elapsedText = String(format: "%02d:%02d", seconds / 60, seconds % 60)
+        let updatedText = String(format: "%02d:%02d", seconds / 60, seconds % 60)
+        // Avoid publishing an identical value on every AR camera frame.
+        guard updatedText != elapsedText else { return }
+        elapsedText = updatedText
     }
 
     nonisolated func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
@@ -226,11 +229,13 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     nonisolated func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
         Task { @MainActor in
             for anchor in anchors {
-                self.anchors.removeValue(forKey: anchor.identifier)
+                if let removed = self.anchors.removeValue(forKey: anchor.identifier) {
+                    self.faceCount = max(0, self.faceCount - removed.geometry.faces.count)
+                }
                 self.meshNodes[anchor.identifier]?.removeFromParentNode()
                 self.meshNodes.removeValue(forKey: anchor.identifier)
             }
-            self.updateCounts()
+            self.anchorCount = self.anchors.count
         }
     }
 
@@ -284,13 +289,17 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         guard isScanning else { return }
         for item in newAnchors {
             guard let meshAnchor = item as? ARMeshAnchor else { continue }
+            if let previous = anchors[meshAnchor.identifier] {
+                faceCount = max(0, faceCount - previous.geometry.faces.count)
+            }
             anchors[meshAnchor.identifier] = meshAnchor
+            faceCount += meshAnchor.geometry.faces.count
             guard let geometry = MeshBuilder.makeGeometry(from: meshAnchor) else { continue }
             let node = MeshBuilder.makeNode(geometry: geometry, transform: meshAnchor.transform)
             meshNodes[meshAnchor.identifier]?.removeFromParentNode()
             scene.rootNode.addChildNode(node)
             meshNodes[meshAnchor.identifier] = node
         }
-        updateCounts()
+        anchorCount = anchors.count
     }
 }
