@@ -491,7 +491,7 @@ struct MeshSceneView: UIViewRepresentable {
         view.autoenablesDefaultLighting = false
         view.antialiasingMode = .none
         view.isPlaying = true
-        view.preferredFramesPerSecond = 30
+        view.preferredFramesPerSecond = 60
         scanner.attach(sceneView: view)
         return view
     }
