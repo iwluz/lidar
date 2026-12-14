@@ -87,9 +87,8 @@ enum MeshBuilder {
 
         guard !uniqueEdges.isEmpty else { return nil }
 
-        // Suppress very short triangle edges: they create a dense, noisy
-        // appearance. Keep a bounded, deterministic subset for large anchors.
-        let minimumEdgeLengthSquared: Float = 0.0004 // 2 cm
+        // Preserve short edges: they carry small geometric details. The previous
+        // 2 cm cutoff visibly erased fine features from the wireframe.
         let vertexBase = vertices.buffer.contents()
         func vertexPosition(_ index: UInt32) -> SIMD3<Float> {
             let address = vertexBase.advanced(
@@ -103,27 +102,15 @@ enum MeshBuilder {
             return SIMD3<Float>(x, y, z)
         }
 
-        let sortedEdges = uniqueEdges.sorted()
-        var visibleEdges: [UInt64] = []
-        visibleEdges.reserveCapacity(min(sortedEdges.count, 9_000))
-        for edge in sortedEdges {
-            let a = UInt32(edge >> 32)
-            let b = UInt32(edge & 0xFFFF_FFFF)
-            let delta = vertexPosition(a) - vertexPosition(b)
-            if simd_length_squared(delta) >= minimumEdgeLengthSquared {
-                visibleEdges.append(edge)
-            }
-        }
-
-        // If a very dense scan has too many edges, thin them evenly rather
-        // than letting one anchor dominate the viewport.
-        let maximumEdges = 9_000
-        let edgeStep = max(1, Int(ceil(Double(visibleEdges.count) / Double(maximumEdges))))
+        // Render every reconstructed edge. Do not decimate the wireframe:
+        // the user explicitly prefers detail over frame rate.
+        let visibleEdges = uniqueEdges.sorted()
+        let edgeStep = 1
         var lineIndices: [UInt32] = []
-        lineIndices.reserveCapacity(min(visibleEdges.count, maximumEdges) * 2)
-        for edge in visibleEdges.enumerated() where edge.offset % edgeStep == 0 {
-            lineIndices.append(UInt32(edge.element >> 32))
-            lineIndices.append(UInt32(edge.element & 0xFFFF_FFFF))
+        lineIndices.reserveCapacity(visibleEdges.count * 2)
+        for edge in visibleEdges {
+            lineIndices.append(UInt32(edge >> 32))
+            lineIndices.append(UInt32(edge & 0xFFFF_FFFF))
         }
 
         let lineElements: [SCNGeometryElement]
@@ -163,7 +150,7 @@ enum MeshBuilder {
 
         // Two point layers create a restrained neon-like halo without
         // allocating a separate SceneKit node for every vertex.
-        let pointStep = max(1, Int(ceil(Double(vertices.count) / 2_500.0)))
+        let pointStep = max(1, Int(ceil(Double(vertices.count) / 20_000.0)))
         let pointIndices = stride(from: 0, to: vertices.count, by: pointStep).map { UInt32($0) }
 
         let haloElement = SCNGeometryElement(

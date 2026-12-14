@@ -5,6 +5,7 @@ import SwiftUI
 import simd
 import UIKit
 import Darwin
+import AVFoundation
 
 enum ViewMode: CaseIterable {
     // Follow the live ARKit camera by default; orbit/free remain available for inspection.
@@ -86,6 +87,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     @Published var elapsedText = "00:00"
     @Published var viewMode: ViewMode = .firstPerson
     @Published var isColorModeEnabled = false
+    @Published var isTorchOn = false
     @Published var showAlert = false
     @Published var alertMessage = ""
     @Published var exportedOBJ: ExportedOBJ?
@@ -106,6 +108,8 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     private var previousCPUTime: Double?
     private var previousMetricTime: TimeInterval?
     private var previousFaceCount = 0
+    private var scanGeneration: UInt64 = 0
+    private var anchorBuildRevision: [UUID: UInt64] = [:]
 
     func checkSupport() {
         guard ARWorldTrackingConfiguration.isSupported else {
@@ -202,6 +206,8 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         session.pause()
         stopElapsedClock()
 
+        scanGeneration &+= 1
+        anchorBuildRevision.removeAll()
         meshNodes.values.forEach { $0.removeFromParentNode() }
         meshNodes.removeAll()
         anchors.removeAll()
@@ -236,6 +242,33 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
             meshNodes[identifier]?.removeFromParentNode()
             scene.rootNode.addChildNode(node)
             meshNodes[identifier] = node
+        }
+    }
+
+
+    func toggleTorch() {
+        guard let device = AVCaptureDevice.default(
+            .builtInWideAngleCamera,
+            for: .video,
+            position: .back
+        ), device.hasTorch else {
+            showError("Фонарик недоступен на этом устройстве.")
+            return
+        }
+
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+
+            if isTorchOn {
+                device.torchMode = .off
+                isTorchOn = false
+            } else {
+                try device.setTorchModeOn(level: AVCaptureDevice.maxAvailableTorchLevel)
+                isTorchOn = true
+            }
+        } catch {
+            showError("Не удалось переключить фонарик: \(error.localizedDescription)")
         }
     }
 
@@ -306,21 +339,37 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
 
     private func enqueueMeshBuilds(_ incoming: [ARAnchor]) {
         let colored = isColorModeEnabled
-        // ARKit callbacks can arrive faster than the UI can rebuild complex meshes.
-        // A serial worker keeps updates ordered and prevents concurrent buffer work.
+        let generation = scanGeneration
+        // Keep only the newest queued build for each anchor. High-detail geometry
+        // can take time to convert, so stale results must never overwrite newer data.
         for item in incoming {
             guard let meshAnchor = item as? ARMeshAnchor else { continue }
+            let identifier = meshAnchor.identifier
+            let revision = (anchorBuildRevision[identifier] ?? 0) &+ 1
+            anchorBuildRevision[identifier] = revision
             meshBuildQueue.async { [weak self] in
                 let geometry = MeshBuilder.makeGeometry(from: meshAnchor, colored: colored)
                 Task { @MainActor [weak self] in
-                    self?.applyBuiltMesh(geometry, for: meshAnchor)
+                    self?.applyBuiltMesh(
+                        geometry,
+                        for: meshAnchor,
+                        generation: generation,
+                        revision: revision
+                    )
                 }
             }
         }
     }
 
-    private func applyBuiltMesh(_ geometry: SCNGeometry?, for meshAnchor: ARMeshAnchor) {
-        guard isScanning else { return }
+    private func applyBuiltMesh(
+        _ geometry: SCNGeometry?,
+        for meshAnchor: ARMeshAnchor,
+        generation: UInt64,
+        revision: UInt64
+    ) {
+        guard isScanning,
+              generation == scanGeneration,
+              anchorBuildRevision[meshAnchor.identifier] == revision else { return }
         if let previous = anchors[meshAnchor.identifier] {
             faceCount = max(0, faceCount - previous.geometry.faces.count)
         }
@@ -343,6 +392,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             for anchor in anchors {
+                self.anchorBuildRevision.removeValue(forKey: anchor.identifier)
                 if let removed = self.anchors.removeValue(forKey: anchor.identifier) {
                     self.faceCount = max(0, self.faceCount - removed.geometry.faces.count)
                 }

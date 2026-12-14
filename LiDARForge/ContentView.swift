@@ -291,6 +291,15 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SecondaryButtonStyle())
+
+                Button {
+                    scanner.toggleTorch()
+                } label: {
+                    Label(scanner.isTorchOn ? "Фонарик выкл." : "Фонарик",
+                          systemImage: scanner.isTorchOn ? "flashlight.off.fill" : "flashlight.on.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SecondaryButtonStyle())
             }
         }
         .padding(12)
