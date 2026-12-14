@@ -24,6 +24,52 @@ enum ViewMode: CaseIterable {
     }
 }
 
+struct ExportedOBJ: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+// ARKit can deliver camera frames at 30–60 Hz. Keep counting every frame,
+// but schedule UI work only when it can produce a visible update.
+private struct FrameCallbackUpdate: Sendable {
+    let shouldUpdateCamera: Bool
+    let fps: Int?
+}
+
+private final class FrameCallbackGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastCameraUpdate: TimeInterval = 0
+    private var lastFPSUpdate: TimeInterval = 0
+    private var frameCount = 0
+
+    func recordFrame(at now: TimeInterval) -> FrameCallbackUpdate {
+        lock.lock()
+        defer { lock.unlock() }
+
+        frameCount += 1
+
+        let shouldUpdateCamera = lastCameraUpdate == 0 || now - lastCameraUpdate >= 0.1
+        if shouldUpdateCamera {
+            lastCameraUpdate = now
+        }
+
+        var measuredFPS: Int?
+        if lastFPSUpdate == 0 {
+            lastFPSUpdate = now
+        } else if now - lastFPSUpdate >= 1 {
+            let interval = now - lastFPSUpdate
+            measuredFPS = Int((Double(frameCount) / interval).rounded())
+            frameCount = 0
+            lastFPSUpdate = now
+        }
+
+        return FrameCallbackUpdate(
+            shouldUpdateCamera: shouldUpdateCamera,
+            fps: measuredFPS
+        )
+    }
+}
+
 @MainActor
 final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     @Published var isScanning = false
@@ -35,16 +81,16 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     @Published var viewMode: ViewMode = .orbit
     @Published var showAlert = false
     @Published var alertMessage = ""
+    @Published var exportedOBJ: ExportedOBJ?
 
     let scene = SCNScene()
     private let session = ARSession()
+    nonisolated private let frameCallbackGate = FrameCallbackGate()
     private weak var sceneView: SCNView?
     private var meshNodes: [UUID: SCNNode] = [:]
     private var anchors: [UUID: ARMeshAnchor] = [:]
     private var startDate: Date?
     private var elapsedBeforePause: TimeInterval = 0
-    private var frameCounter = 0
-    private var lastFPSDate = Date()
     private var latestCameraTransform = matrix_identity_float4x4
     private var hasStarted = false
 
@@ -69,14 +115,17 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
             cameraNode.position = SCNVector3(0, 0, 1.8)
             scene.rootNode.addChildNode(cameraNode)
         }
+        sceneView.allowsCameraControl = viewMode != .firstPerson
+        sceneView.cameraControlConfiguration.allowsTranslation = viewMode == .free
         session.delegate = self
     }
 
     private func makeConfiguration() -> ARWorldTrackingConfiguration {
         let configuration = ARWorldTrackingConfiguration()
         configuration.sceneReconstruction = .mesh
-        configuration.planeDetection = [.horizontal, .vertical]
         configuration.worldAlignment = .gravity
+        // Plane detection is not used by this app; leaving it disabled avoids
+        // doing extra ARKit work while reconstructing the mesh.
         return configuration
     }
 
@@ -113,6 +162,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         status = "ПАУЗА"
         updateElapsed()
 
+        // Pausing intentionally creates a recovery/export copy of the scan.
         if !anchors.isEmpty {
             saveOBJ(showConfirmation: false)
         }
@@ -138,6 +188,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         elapsedBeforePause = 0
         startDate = nil
         hasStarted = false
+        fps = "—"
         updateElapsed()
 
         if shouldResumeScanning {
@@ -159,9 +210,13 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         let all = ViewMode.allCases
         let index = all.firstIndex(of: viewMode) ?? 0
         viewMode = all[(index + 1) % all.count]
-        sceneView?.allowsCameraControl = viewMode != .firstPerson
+
         if viewMode == .firstPerson {
+            sceneView?.allowsCameraControl = false
             applyFirstPersonCamera()
+        } else {
+            sceneView?.allowsCameraControl = true
+            sceneView?.cameraControlConfiguration.allowsTranslation = viewMode == .free
         }
     }
 
@@ -185,8 +240,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         do {
             let url = try OBJExporter.export(anchors: Array(anchors.values))
             if showConfirmation {
-                alertMessage = "OBJ сохранён в папку «Файлы» приложения:\n\(url.lastPathComponent)"
-                showAlert = true
+                exportedOBJ = ExportedOBJ(url: url)
             }
         } catch {
             if showConfirmation {
@@ -200,34 +254,29 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         showAlert = true
     }
 
-    private func updateCounts() {
-        anchorCount = anchors.count
-        faceCount = anchors.values.reduce(0) { $0 + $1.geometry.faces.count }
-    }
-
     private func updateElapsed() {
         let current = elapsedBeforePause + (startDate.map { Date().timeIntervalSince($0) } ?? 0)
         let seconds = max(0, Int(current))
         let updatedText = String(format: "%02d:%02d", seconds / 60, seconds % 60)
-        // Avoid publishing an identical value on every AR camera frame.
         guard updatedText != elapsedText else { return }
         elapsedText = updatedText
     }
 
     nonisolated func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
-        Task { @MainActor in
-            self.process(anchors: anchors)
+        Task { @MainActor [weak self] in
+            self?.process(anchors: anchors)
         }
     }
 
     nonisolated func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
-        Task { @MainActor in
-            self.process(anchors: anchors)
+        Task { @MainActor [weak self] in
+            self?.process(anchors: anchors)
         }
     }
 
     nonisolated func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             for anchor in anchors {
                 if let removed = self.anchors.removeValue(forKey: anchor.identifier) {
                     self.faceCount = max(0, self.faceCount - removed.geometry.faces.count)
@@ -240,27 +289,31 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     nonisolated func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        let update = frameCallbackGate.recordFrame(
+            at: ProcessInfo.processInfo.systemUptime
+        )
+        guard update.shouldUpdateCamera || update.fps != nil else { return }
+
         let transform = frame.camera.transform
-        Task { @MainActor in
-            self.latestCameraTransform = transform
-            self.frameCounter += 1
-            let now = Date()
-            let delta = now.timeIntervalSince(self.lastFPSDate)
-            if delta >= 1 {
-                self.fps = "\(Int(Double(self.frameCounter) / delta))"
-                self.frameCounter = 0
-                self.lastFPSDate = now
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let measuredFPS = update.fps {
+                self.fps = String(measuredFPS)
             }
-            self.updateElapsed()
-            if self.viewMode == .firstPerson {
-                self.applyFirstPersonCamera()
+            if update.shouldUpdateCamera {
+                self.latestCameraTransform = transform
+                self.updateElapsed()
+                if self.viewMode == .firstPerson {
+                    self.applyFirstPersonCamera()
+                }
             }
         }
     }
 
     nonisolated func session(_ session: ARSession, didFailWithError error: Error) {
         let message = error.localizedDescription
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             self.stopElapsedClock()
             self.isScanning = false
             self.status = "ОШИБКА СЕССИИ"
@@ -270,7 +323,8 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     nonisolated func sessionWasInterrupted(_ session: ARSession) {
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             self.stopElapsedClock()
             self.isScanning = false
             self.status = "СЕССИЯ ПРЕРВАНА"
@@ -279,8 +333,8 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     nonisolated func sessionInterruptionEnded(_ session: ARSession) {
-        Task { @MainActor in
-            self.status = "НАЖМИТЕ «СКАНИРОВАТЬ» ДЛЯ ПРОДОЛЖЕНИЯ"
+        Task { @MainActor [weak self] in
+            self?.status = "НАЖМИТЕ «СКАНИРОВАТЬ» ДЛЯ ПРОДОЛЖЕНИЯ"
         }
     }
 
@@ -294,7 +348,11 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
             }
             anchors[meshAnchor.identifier] = meshAnchor
             faceCount += meshAnchor.geometry.faces.count
-            guard let geometry = MeshBuilder.makeGeometry(from: meshAnchor) else { continue }
+            guard let geometry = MeshBuilder.makeGeometry(from: meshAnchor) else {
+                meshNodes[meshAnchor.identifier]?.removeFromParentNode()
+                meshNodes.removeValue(forKey: meshAnchor.identifier)
+                continue
+            }
             let node = MeshBuilder.makeNode(geometry: geometry, transform: meshAnchor.transform)
             meshNodes[meshAnchor.identifier]?.removeFromParentNode()
             scene.rootNode.addChildNode(node)
