@@ -38,6 +38,7 @@ enum MeshBuilder {
         // Convert triangle faces into a deduplicated wireframe edge list.
         // Each undirected edge is emitted once per ARMeshAnchor.
         let faceBase = faces.buffer.contents()
+        let vertexCount = UInt32(vertices.count)
         var uniqueEdges = Set<UInt64>()
         uniqueEdges.reserveCapacity(faces.count * 2)
 
@@ -55,7 +56,7 @@ enum MeshBuilder {
             let b = readIndex(first + 1)
             let c = readIndex(first + 2)
 
-            guard a < vertices.count, b < vertices.count, c < vertices.count else {
+            guard a < vertexCount, b < vertexCount, c < vertexCount else {
                 continue
             }
 
