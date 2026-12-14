@@ -219,6 +219,12 @@ struct ContentView: View {
                 stat("CPU", scanner.cpuUsage)
                 stat("СКАН", scanner.scanRate)
             }
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
+            HStack(spacing: 0) {
+                stat("DEPTH POINTS", scanner.depthPointCount.formatted())
+                stat("КОМПАС", scanner.compassHeading.replacingOccurrences(of: "КОМПАС: ", with: ""))
+                stat("ТЕКСТУРА", scanner.isPhotoTextureEnabled ? "ВКЛ" : "ВЫКЛ")
+            }
         }
         .padding(.vertical, 8)
         .background(Color.white.opacity(0.055))
@@ -303,12 +309,21 @@ struct ContentView: View {
                 .buttonStyle(SecondaryButtonStyle())
             }
 
-            HStack(spacing: 9) {
+            HStack(spacing: 7) {
                 Button {
-                    scanner.toggleTorch()
+                    scanner.togglePhotoTexture()
                 } label: {
-                    Label(scanner.isTorchOn ? "Фонарик выкл." : "Фонарик",
-                          systemImage: scanner.isTorchOn ? "flashlight.off.fill" : "flashlight.on.fill")
+                    Label(scanner.isPhotoTextureEnabled ? "Текстура ВКЛ" : "Текстура ВЫКЛ",
+                          systemImage: "photo.on.rectangle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SecondaryButtonStyle())
+
+                Button {
+                    scanner.toggleCompass()
+                } label: {
+                    Label(scanner.isCompassEnabled ? "Компас ВКЛ" : "Компас",
+                          systemImage: "location.north.circle")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SecondaryButtonStyle())

@@ -267,20 +267,25 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate, CL
 
     func toggleColorMode() {
         isColorModeEnabled.toggle()
-        for (identifier, meshAnchor) in anchors {
-            guard let geometry = MeshBuilder.makeGeometry(from: meshAnchor, colored: isColorModeEnabled) else { continue }
-            let node = MeshBuilder.makeNode(geometry: geometry, transform: meshAnchor.transform)
-            meshNodes[identifier]?.removeFromParentNode()
-            scene.rootNode.addChildNode(node)
-            meshNodes[identifier] = node
-        }
+        // Use the same background rebuild path as photo texturing. This keeps
+        // the two rendering modes composable and avoids blocking the UI thread.
+        enqueueMeshBuilds(Array(anchors.values))
     }
 
 
 
     func togglePhotoTexture() {
         isPhotoTextureEnabled.toggle()
-        status = isPhotoTextureEnabled ? "ФОТОТЕКСТУРА ВКЛ" : "ФОТОТЕКСТУРА ВЫКЛ"
+        // Rebuild existing anchors immediately so the switch affects the scan
+        // already on screen, not only anchors ARKit happens to update later.
+        enqueueMeshBuilds(Array(anchors.values))
+        if isPhotoTextureEnabled {
+            status = latestCameraImage == nil
+                ? "ФОТОТЕКСТУРА · ОЖИДАНИЕ КАДРА"
+                : "ФОТОТЕКСТУРА ВКЛ"
+        } else {
+            status = "ФОТОТЕКСТУРА ВЫКЛ"
+        }
     }
 
     func toggleCompass() {
@@ -294,19 +299,35 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate, CL
             compassHeading = "КОМПАС: ВЫКЛ"
             return
         }
+
         isCompassEnabled = true
+        compassHeading = "КОМПАС: ПОИСК"
+        locationManager.delegate = self
         locationManager.headingFilter = 2
         locationManager.headingOrientation = .portrait
-        locationManager.requestWhenInUseAuthorization()
-        locationManager.startUpdatingHeading()
-        compassHeading = "КОМПАС: ПОИСК"
+
+        switch locationManager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            locationManager.startUpdatingHeading()
+        case .notDetermined:
+            locationManager.requestWhenInUseAuthorization()
+        case .denied, .restricted:
+            isCompassEnabled = false
+            compassHeading = "КОМПАС: НЕТ ДОСТУПА"
+            showError("Разрешите доступ к геопозиции в настройках iOS, чтобы использовать компас.")
+        @unknown default:
+            isCompassEnabled = false
+            compassHeading = "КОМПАС: НЕДОСТУПЕН"
+        }
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         guard isCompassEnabled else { return }
         switch manager.authorizationStatus {
-        case .authorizedAlways, .authorizedWhenInUse: manager.startUpdatingHeading()
+        case .authorizedAlways, .authorizedWhenInUse:
+            manager.startUpdatingHeading()
         case .denied, .restricted:
+            manager.stopUpdatingHeading()
             isCompassEnabled = false
             compassHeading = "КОМПАС: НЕТ ДОСТУПА"
         case .notDetermined: break
@@ -315,6 +336,10 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate, CL
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        guard newHeading.headingAccuracy >= 0 else {
+            compassHeading = "КОМПАС: КАЛИБРОВКА"
+            return
+        }
         let heading = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
         guard heading >= 0 else { return }
         compassHeading = String(format: "КОМПАС: %.0f°", heading)
@@ -453,8 +478,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate, CL
         generation: UInt64,
         revision: UInt64
     ) {
-        guard isScanning,
-              generation == scanGeneration,
+        guard generation == scanGeneration,
               anchorBuildRevision[meshAnchor.identifier] == revision else { return }
         if let previous = anchors[meshAnchor.identifier] {
             faceCount = max(0, faceCount - previous.geometry.faces.count)
