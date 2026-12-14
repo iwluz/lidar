@@ -94,6 +94,8 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     let scene = SCNScene()
     private let session = ARSession()
     nonisolated private let frameCallbackGate = FrameCallbackGate()
+    // Mesh conversion is CPU-heavy; serialize it off the main thread so SceneKit/SwiftUI stay responsive.
+    nonisolated private let meshBuildQueue = DispatchQueue(label: "com.lidarforge.mesh-build", qos: .userInitiated)
     private weak var sceneView: SCNView?
     private weak var cameraNode: SCNNode?
     private var meshNodes: [UUID: SCNNode] = [:]
@@ -296,15 +298,45 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     nonisolated func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
-        Task { @MainActor [weak self] in
-            self?.process(anchors: anchors)
-        }
+        enqueueMeshBuilds(anchors)
     }
 
     nonisolated func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
-        Task { @MainActor [weak self] in
-            self?.process(anchors: anchors)
+        enqueueMeshBuilds(anchors)
+    }
+
+    nonisolated private func enqueueMeshBuilds(_ incoming: [ARAnchor]) {
+        // ARKit callbacks can arrive faster than the UI can rebuild complex meshes.
+        // A serial worker keeps updates ordered and prevents concurrent buffer work.
+        for item in incoming {
+            guard let meshAnchor = item as? ARMeshAnchor else { continue }
+            meshBuildQueue.async { [weak self] in
+                let geometry = MeshBuilder.makeGeometry(from: meshAnchor)
+                Task { @MainActor [weak self] in
+                    self?.applyBuiltMesh(geometry, for: meshAnchor)
+                }
+            }
         }
+    }
+
+    private func applyBuiltMesh(_ geometry: SCNGeometry?, for meshAnchor: ARMeshAnchor) {
+        guard isScanning else { return }
+        if let previous = anchors[meshAnchor.identifier] {
+            faceCount = max(0, faceCount - previous.geometry.faces.count)
+        }
+        anchors[meshAnchor.identifier] = meshAnchor
+        faceCount += meshAnchor.geometry.faces.count
+        guard let geometry else {
+            meshNodes[meshAnchor.identifier]?.removeFromParentNode()
+            meshNodes.removeValue(forKey: meshAnchor.identifier)
+            anchorCount = anchors.count
+            return
+        }
+        let node = MeshBuilder.makeNode(geometry: geometry, transform: meshAnchor.transform)
+        meshNodes[meshAnchor.identifier]?.removeFromParentNode()
+        scene.rootNode.addChildNode(node)
+        meshNodes[meshAnchor.identifier] = node
+        anchorCount = anchors.count
     }
 
     nonisolated func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
@@ -407,26 +439,4 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
-    @MainActor
-    private func process(anchors newAnchors: [ARAnchor]) {
-        guard isScanning else { return }
-        for item in newAnchors {
-            guard let meshAnchor = item as? ARMeshAnchor else { continue }
-            if let previous = anchors[meshAnchor.identifier] {
-                faceCount = max(0, faceCount - previous.geometry.faces.count)
-            }
-            anchors[meshAnchor.identifier] = meshAnchor
-            faceCount += meshAnchor.geometry.faces.count
-            guard let geometry = MeshBuilder.makeGeometry(from: meshAnchor, colored: isColorModeEnabled) else {
-                meshNodes[meshAnchor.identifier]?.removeFromParentNode()
-                meshNodes.removeValue(forKey: meshAnchor.identifier)
-                continue
-            }
-            let node = MeshBuilder.makeNode(geometry: geometry, transform: meshAnchor.transform)
-            meshNodes[meshAnchor.identifier]?.removeFromParentNode()
-            scene.rootNode.addChildNode(node)
-            meshNodes[meshAnchor.identifier] = node
-        }
-        anchorCount = anchors.count
-    }
 }
