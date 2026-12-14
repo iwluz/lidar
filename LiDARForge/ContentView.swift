@@ -206,13 +206,21 @@ struct ContentView: View {
     }
 
     private var statsPanel: some View {
-        HStack(spacing: 0) {
-            stat("FPS", scanner.fps)
-            stat("ЯКОРЯ", "\(scanner.anchorCount)")
-            stat("ПОЛИГОНЫ", scanner.faceCount.formatted())
-            stat("ВРЕМЯ", scanner.elapsedText)
+        VStack(spacing: 7) {
+            HStack(spacing: 0) {
+                stat("FPS", scanner.fps)
+                stat("ЯКОРЯ", "\(scanner.anchorCount)")
+                stat("ПОЛИГОНЫ", scanner.faceCount.formatted())
+                stat("ВРЕМЯ", scanner.elapsedText)
+            }
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
+            HStack(spacing: 0) {
+                stat("ПАМЯТЬ", scanner.memoryUsage)
+                stat("CPU", scanner.cpuUsage)
+                stat("СКАН", scanner.scanRate)
+            }
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 8)
         .background(Color.white.opacity(0.055))
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .padding(.horizontal, 12)
@@ -222,12 +230,12 @@ struct ContentView: View {
     private func stat(_ title: String, _ value: String) -> some View {
         VStack(spacing: 4) {
             Text(value)
-                .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             Text(title)
-                .font(.system(size: 8, weight: .bold))
+                .font(.system(size: 7, weight: .bold))
                 .tracking(1)
                 .foregroundStyle(.gray)
         }
