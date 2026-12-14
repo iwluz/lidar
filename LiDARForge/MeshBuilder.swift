@@ -2,6 +2,7 @@ import Foundation
 import ARKit
 import SceneKit
 import UIKit
+import simd
 
 enum MeshBuilder {
     static func makeGeometry(from anchor: ARMeshAnchor) -> SCNGeometry? {
@@ -75,7 +76,12 @@ enum MeshBuilder {
             let address = vertexBase.advanced(
                 by: vertices.offset + Int(index) * vertices.stride
             )
-            return address.loadUnaligned(as: SIMD3<Float>.self)
+            // Read the three packed Float components individually. SIMD3<Float>
+            // may occupy 16 bytes, while ARKit vertex strides can be 12 bytes.
+            let x = address.loadUnaligned(as: Float.self)
+            let y = address.advanced(by: MemoryLayout<Float>.size).loadUnaligned(as: Float.self)
+            let z = address.advanced(by: MemoryLayout<Float>.size * 2).loadUnaligned(as: Float.self)
+            return SIMD3<Float>(x, y, z)
         }
 
         let sortedEdges = uniqueEdges.sorted()
