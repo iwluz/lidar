@@ -33,9 +33,15 @@ enum OBJExporter {
 
             for index in 0..<vertices.count {
                 let address = vertexBase.advanced(by: vertices.offset + index * vertices.stride)
-                let vertex = address.assumingMemoryBound(to: SIMD3<Float>.self).pointee
-                let world = anchor.transform * SIMD4<Float>(vertex.x, vertex.y, vertex.z, 1)
-                output += String(format: "v %.6f %.6f %.6f\n", world.x, world.y, world.z)
+                let x = address.loadUnaligned(as: Float.self)
+                let y = address.advanced(by: MemoryLayout<Float>.size).loadUnaligned(as: Float.self)
+                let z = address.advanced(by: MemoryLayout<Float>.size * 2).loadUnaligned(as: Float.self)
+                let world = anchor.transform * SIMD4<Float>(x, y, z, 1)
+                output += String(
+                    format: "v %.6f %.6f %.6f\n",
+                    locale: Locale(identifier: "en_US_POSIX"),
+                    world.x, world.y, world.z
+                )
             }
 
             let faceBase = faces.buffer.contents()
