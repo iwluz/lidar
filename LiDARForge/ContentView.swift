@@ -265,6 +265,17 @@ struct ContentView: View {
                 }
                 .buttonStyle(SecondaryButtonStyle())
 
+                Button {
+                    scanner.toggleColorMode()
+                } label: {
+                    Label(scanner.isColorModeEnabled ? "Цвет" : "Монохром",
+                          systemImage: scanner.isColorModeEnabled ? "paintpalette.fill" : "circle.lefthalf.filled")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            }
+
+            HStack(spacing: 9) {
                 Button(role: .destructive) {
                     scanner.clearScan()
                 } label: {
