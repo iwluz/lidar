@@ -42,6 +42,8 @@ enum MeshBuilder {
         let vertexCount = UInt32(vertices.count)
         var uniqueEdges = Set<UInt64>()
         uniqueEdges.reserveCapacity(faces.count * 3)
+        var triangleIndices: [UInt32] = []
+        triangleIndices.reserveCapacity(faces.count * 3)
         var edgeClassifications: [UInt64: ARMeshClassification] = [:]
         if colored { edgeClassifications.reserveCapacity(faces.count * 3) }
 
@@ -63,6 +65,7 @@ enum MeshBuilder {
                 continue
             }
 
+            triangleIndices.append(contentsOf: [a, b, c])
             insertEdge(a, b, into: &uniqueEdges)
             insertEdge(b, c, into: &uniqueEdges)
             insertEdge(c, a, into: &uniqueEdges)
@@ -179,9 +182,23 @@ enum MeshBuilder {
         coreElement.minimumPointScreenSpaceRadius = 0.9
         coreElement.maximumPointScreenSpaceRadius = 1.8
 
+        // Depth-only triangle prepass: write the nearest reconstructed
+        // surface into the depth buffer without drawing filled polygons.
+        // Subsequent wireframe edges and points behind that surface are hidden.
+        let depthElement = SCNGeometryElement(
+            indices: triangleIndices,
+            primitiveType: .triangles
+        )
+        let depthMaterial = SCNMaterial()
+        depthMaterial.lightingModel = .constant
+        depthMaterial.colorBufferWriteMask = []
+        depthMaterial.writesToDepthBuffer = true
+        depthMaterial.readsFromDepthBuffer = true
+        depthMaterial.isDoubleSided = true
+
         let geometry = SCNGeometry(
             sources: [vertexSource],
-            elements: lineElements + [haloElement, coreElement]
+            elements: [depthElement] + lineElements + [haloElement, coreElement]
         )
 
         let haloMaterial = SCNMaterial()
@@ -197,7 +214,7 @@ enum MeshBuilder {
         coreMaterial.lightingModel = .constant
         coreMaterial.isDoubleSided = true
 
-        geometry.materials = lineMaterials + [haloMaterial, coreMaterial]
+        geometry.materials = [depthMaterial] + lineMaterials + [haloMaterial, coreMaterial]
         return geometry
     }
 
