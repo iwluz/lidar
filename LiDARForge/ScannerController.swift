@@ -3,6 +3,7 @@ import ARKit
 import SceneKit
 import SwiftUI
 import simd
+import UIKit
 
 enum ViewMode: CaseIterable {
     // Follow the live ARKit camera by default; orbit/free remain available for inspection.
@@ -80,6 +81,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
     @Published var faceCount = 0
     @Published var elapsedText = "00:00"
     @Published var viewMode: ViewMode = .firstPerson
+    @Published var isColorModeEnabled = false
     @Published var showAlert = false
     @Published var alertMessage = ""
     @Published var exportedOBJ: ExportedOBJ?
@@ -129,7 +131,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
 
     private func makeConfiguration() -> ARWorldTrackingConfiguration {
         let configuration = ARWorldTrackingConfiguration()
-        configuration.sceneReconstruction = .mesh
+        configuration.sceneReconstruction = ARWorldTrackingConfiguration.supportsSceneReconstruction(.meshWithClassification) ? .meshWithClassification : .mesh
         configuration.worldAlignment = .gravity
         // Plane detection is not used by this app; leaving it disabled avoids
         // doing extra ARKit work while reconstructing the mesh.
@@ -214,6 +216,17 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         } else {
             isScanning = false
             status = "ОЧИЩЕНО"
+        }
+    }
+
+    func toggleColorMode() {
+        isColorModeEnabled.toggle()
+        for (identifier, meshAnchor) in anchors {
+            guard let geometry = MeshBuilder.makeGeometry(from: meshAnchor, colored: isColorModeEnabled) else { continue }
+            let node = MeshBuilder.makeNode(geometry: geometry, transform: meshAnchor.transform)
+            meshNodes[identifier]?.removeFromParentNode()
+            scene.rootNode.addChildNode(node)
+            meshNodes[identifier] = node
         }
     }
 
@@ -306,14 +319,15 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
         )
         guard update.shouldUpdateCamera || update.fps != nil else { return }
 
-        let transform = frame.camera.transform
+        let camera = frame.camera
         Task { @MainActor [weak self] in
             guard let self else { return }
             if let measuredFPS = update.fps {
                 self.fps = String(measuredFPS)
             }
             if update.shouldUpdateCamera {
-                self.latestCameraTransform = transform
+                let orientation = self.sceneView?.window?.windowScene?.interfaceOrientation ?? .portrait
+                self.latestCameraTransform = simd_inverse(camera.viewMatrix(for: orientation))
                 self.updateElapsed()
                 if self.viewMode == .firstPerson {
                     self.applyFirstPersonCamera()
@@ -360,7 +374,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate {
             }
             anchors[meshAnchor.identifier] = meshAnchor
             faceCount += meshAnchor.geometry.faces.count
-            guard let geometry = MeshBuilder.makeGeometry(from: meshAnchor) else {
+            guard let geometry = MeshBuilder.makeGeometry(from: meshAnchor, colored: isColorModeEnabled) else {
                 meshNodes[meshAnchor.identifier]?.removeFromParentNode()
                 meshNodes.removeValue(forKey: meshAnchor.identifier)
                 continue
