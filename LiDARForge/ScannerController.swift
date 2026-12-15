@@ -121,6 +121,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate, CL
     private var elapsedBeforePause: TimeInterval = 0
     private var latestCameraTransform = matrix_identity_float4x4
     private var hasStarted = false
+    private var didApplyDefaultCompassState = false
     private var previousCPUTime: Double?
     private var previousMetricTime: TimeInterval?
     private var previousFaceCount = 0
@@ -143,6 +144,13 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate, CL
         }
         locationManager.delegate = self
         status = "ГОТОВ К СКАНИРОВАНИЮ"
+
+        // Compass starts automatically on first launch. If iOS has not asked
+        // for permission yet, request it once; denied access never blocks scanning.
+        if !didApplyDefaultCompassState {
+            didApplyDefaultCompassState = true
+            enableCompass(showErrorIfUnavailable: false)
+        }
     }
 
     func attach(sceneView: SCNView) {
@@ -289,14 +297,22 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate, CL
     }
 
     func toggleCompass() {
-        guard CLLocationManager.headingAvailable() else {
-            showError("Магнитный компас недоступен на этом устройстве.")
-            return
-        }
         if isCompassEnabled {
             locationManager.stopUpdatingHeading()
             isCompassEnabled = false
             compassHeading = "КОМПАС: ВЫКЛ"
+            return
+        }
+        enableCompass(showErrorIfUnavailable: true)
+    }
+
+    private func enableCompass(showErrorIfUnavailable: Bool) {
+        guard CLLocationManager.headingAvailable() else {
+            isCompassEnabled = false
+            compassHeading = "КОМПАС: НЕДОСТУПЕН"
+            if showErrorIfUnavailable {
+                showError("Магнитный компас недоступен на этом устройстве.")
+            }
             return
         }
 
@@ -314,7 +330,9 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate, CL
         case .denied, .restricted:
             isCompassEnabled = false
             compassHeading = "КОМПАС: НЕТ ДОСТУПА"
-            showError("Разрешите доступ к геопозиции в настройках iOS, чтобы использовать компас.")
+            if showErrorIfUnavailable {
+                showError("Разрешите доступ к геопозиции в настройках iOS, чтобы использовать компас.")
+            }
         @unknown default:
             isCompassEnabled = false
             compassHeading = "КОМПАС: НЕДОСТУПЕН"
@@ -346,6 +364,7 @@ final class ScannerController: NSObject, ObservableObject, ARSessionDelegate, CL
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        guard isCompassEnabled else { return }
         compassHeading = "КОМПАС: НЕТ СИГНАЛА"
     }
 
