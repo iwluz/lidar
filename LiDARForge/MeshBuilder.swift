@@ -198,9 +198,15 @@ enum MeshBuilder {
                 let point = inverseCamera * world
                 let depth = -point.z
                 if depth > 0.05 {
+                    // ARKit's captured image is delivered in sensor pixel order,
+                    // while SceneKit samples CGImage textures with the opposite
+                    // origin/orientation convention. Flip both axes when mapping
+                    // projected camera pixels to SceneKit UV space.
                     let px = fx * point.x / depth + cx
                     let py = cy - fy * point.y / depth
-                    uv.append(CGPoint(x: CGFloat(px / Float(cameraImage.width)), y: CGFloat(1 - py / Float(cameraImage.height))))
+                    let u = 1 - px / Float(cameraImage.width)
+                    let v = py / Float(cameraImage.height)
+                    uv.append(CGPoint(x: CGFloat(u), y: CGFloat(v)))
                 } else {
                     uv.append(.zero)
                 }

@@ -56,7 +56,7 @@ private final class StartupDiagnostics: ObservableObject {
         DiagnosticCheck(id: "storage", title: "OBJ · хранилище", detail: "Проверка записи файлов"),
         DiagnosticCheck(id: "session", title: "AR-сессия · запуск", detail: "Будет проверена при начале сканирования")
     ]
-    @Published var isVisible = true
+    @Published var isExpanded = false
     @Published var isFinished = false
     private var hasRun = false
 
@@ -66,12 +66,6 @@ private final class StartupDiagnostics: ObservableObject {
 
     var failureCount: Int {
         checks.filter { $0.state == .failure }.count
-    }
-
-    func dismiss() {
-        withAnimation(.easeInOut(duration: 0.3)) {
-            isVisible = false
-        }
     }
 
     func run() async {
@@ -156,21 +150,14 @@ struct ContentView: View {
                     .padding(.horizontal, 12)
                     .padding(.top, 8)
 
-                statsPanel
                 controls
+                diagnosticsPanel
             }
             .padding(.top, 8)
         }
         .onAppear {
             scanner.checkSupport()
             Task { await diagnostics.run() }
-        }
-        .overlay {
-            if diagnostics.isVisible {
-                StartupDiagnosticsOverlay(diagnostics: diagnostics)
-                    .transition(.opacity)
-                    .zIndex(10)
-            }
         }
         .alert("LiDARForge", isPresented: $scanner.showAlert) {
             Button("OK", role: .cancel) { }
@@ -203,6 +190,71 @@ struct ContentView: View {
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 4)
+    }
+
+    private var diagnosticsPanel: some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                    diagnostics.isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "waveform.path.ecg")
+                        .foregroundStyle(.cyan)
+                    Text("СТАТИСТИКА И ДИАГНОСТИКА")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .tracking(0.7)
+                        .foregroundStyle(.white)
+                    Spacer(minLength: 4)
+                    Text("\(diagnostics.completedCount)/\(diagnostics.checks.count)")
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(diagnostics.failureCount == 0 ? .green : .orange)
+                    Image(systemName: diagnostics.isExpanded ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.gray)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if diagnostics.isExpanded {
+                Divider().overlay(Color.white.opacity(0.08))
+                statsPanel
+                    .padding(.horizontal, 8)
+                    .padding(.top, 8)
+                VStack(spacing: 7) {
+                    ForEach(diagnostics.checks) { check in
+                        DiagnosticCheckRow(check: check)
+                    }
+                    HStack(spacing: 6) {
+                        Image(systemName: diagnostics.isFinished
+                              ? (diagnostics.failureCount == 0 ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                              : "arrow.triangle.2.circlepath")
+                        Text(diagnostics.isFinished
+                             ? (diagnostics.failureCount == 0 ? "ПРОВЕРКА ЗАВЕРШЕНА" : "ЕСТЬ ПРОБЛЕМЫ")
+                             : "ПРОВЕРКА ВЫПОЛНЯЕТСЯ")
+                        Spacer()
+                        if !diagnostics.isFinished {
+                            ProgressView().tint(.cyan).scaleEffect(0.75)
+                        }
+                    }
+                    .font(.system(size: 8, weight: .bold, design: .monospaced))
+                    .foregroundStyle(diagnostics.failureCount == 0 ? Color.cyan : Color.orange)
+                    .padding(.top, 3)
+                }
+                .padding(12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .background(Color(red: 0.045, green: 0.06, blue: 0.075))
+        .clipShape(RoundedRectangle(cornerRadius: 13))
+        .overlay(RoundedRectangle(cornerRadius: 13).stroke(Color.white.opacity(0.08), lineWidth: 1))
+        .padding(.horizontal, 12)
+        .padding(.top, 7)
+        .padding(.bottom, 5)
     }
 
     private var statsPanel: some View {
@@ -339,115 +391,6 @@ struct ContentView: View {
         }
         .padding(12)
         .padding(.bottom, 4)
-    }
-}
-
-private struct StartupDiagnosticsOverlay: View {
-    @ObservedObject var diagnostics: StartupDiagnostics
-
-    private var allClear: Bool {
-        diagnostics.failureCount == 0
-    }
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.94).ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 15)
-                            .fill(Color.cyan.opacity(0.13))
-                            .frame(width: 48, height: 48)
-                        Image(systemName: "viewfinder")
-                            .font(.system(size: 23, weight: .medium))
-                            .foregroundStyle(.cyan)
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("LiDARForge")
-                            .font(.system(size: 24, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                        Text("ПОСТРОЧНАЯ ДИАГНОСТИКА СИСТЕМЫ")
-                            .font(.system(size: 8, weight: .bold, design: .monospaced))
-                            .tracking(1.2)
-                            .foregroundStyle(.gray)
-                    }
-                    Spacer()
-                    if !diagnostics.isFinished {
-                        ProgressView()
-                            .tint(.cyan)
-                    }
-                }
-                .padding(.bottom, 22)
-
-                HStack {
-                    Text("ПРОВЕРКА КОМПОНЕНТОВ")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .tracking(1)
-                        .foregroundStyle(.gray)
-                    Spacer()
-                    Text("\(diagnostics.completedCount)/\(diagnostics.checks.count)")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.cyan)
-                }
-                .padding(.bottom, 8)
-
-                ProgressView(value: Double(diagnostics.completedCount), total: Double(diagnostics.checks.count))
-                    .tint(.cyan)
-                    .scaleEffect(x: 1, y: 1.5, anchor: .center)
-                    .padding(.bottom, 17)
-
-                VStack(spacing: 9) {
-                    ForEach(diagnostics.checks) { check in
-                        DiagnosticCheckRow(check: check)
-                    }
-                }
-
-                Spacer(minLength: 18)
-
-                if diagnostics.isFinished {
-                    HStack(spacing: 8) {
-                        Image(systemName: allClear ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                        Text(allClear ? "ПРОВЕРКА ЗАВЕРШЕНА · ГОТОВО К РАБОТЕ" : "ПРОВЕРКА ЗАВЕРШЕНА · ЕСТЬ ПРОБЛЕМЫ")
-                    }
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundStyle(allClear ? Color.green : Color.red)
-                    .padding(.bottom, 13)
-
-                    Button {
-                        diagnostics.dismiss()
-                    } label: {
-                        HStack {
-                            Text("ОТКРЫТЬ ПРИЛОЖЕНИЕ")
-                            Spacer()
-                            Image(systemName: "arrow.right")
-                        }
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 16)
-                        .background(Color.cyan)
-                        .clipShape(RoundedRectangle(cornerRadius: 13))
-                    }
-                } else {
-                    Text("ИНИЦИАЛИЗАЦИЯ · НЕ ЗАКРЫВАЙТЕ ПРИЛОЖЕНИЕ")
-                        .font(.system(size: 9, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.gray)
-                }
-            }
-            .padding(22)
-            .frame(maxWidth: 520)
-            .background(
-                RoundedRectangle(cornerRadius: 24)
-                    .fill(Color(red: 0.055, green: 0.075, blue: 0.095))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 24)
-                            .stroke(Color.cyan.opacity(0.2), lineWidth: 1)
-                    )
-            )
-            .padding(.horizontal, 18)
-        }
     }
 }
 
